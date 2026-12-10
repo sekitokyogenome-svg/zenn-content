@@ -3,8 +3,7 @@ title: "Shopify 定期購入の離脱を cycleIndex で回数別に集計する 
 emoji: "🔁"
 type: "tech"
 topics: ["shopify", "graphql", "webhook", "subscription"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
