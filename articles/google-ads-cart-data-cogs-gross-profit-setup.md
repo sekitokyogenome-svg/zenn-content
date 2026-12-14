@@ -1,5 +1,5 @@
 ---
-title: "Google広告のカートデータ付きコンバージョンで粗利指標を出す — Merchant Center の cost_of_goods_sold と購入タグの item_id 突き合わせ"
+title: "Google広告のカートデータで粗利指標を出す — cost_of_goods_soldとitem_idの突き合わせ"
 emoji: "🧾"
 type: "tech"
 topics: ["googleads", "merchantcenter", "gtm", "ecommerce"]
