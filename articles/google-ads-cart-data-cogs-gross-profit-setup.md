@@ -3,8 +3,7 @@ title: "Google広告のカートデータで粗利指標を出す — cost_of_go
 emoji: "🧾"
 type: "tech"
 topics: ["googleads", "merchantcenter", "gtm", "ecommerce"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
