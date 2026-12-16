@@ -1,5 +1,5 @@
 ---
-title: "GA4 の refund イベント実装 — transaction_id の一致と items の有無を DebugView と BigQuery で検証する"
+title: "GA4 の refund イベント実装 — transaction_id の一致と items の有無を DebugView"
 emoji: "↩️"
 type: "tech"
 topics: ["ga4", "googleanalytics", "gtm", "ecommerce"]
