@@ -3,8 +3,7 @@ title: "売上ゼロのSKUが集計から消える — LEFT JOINとCOALESCE、SA
 emoji: "📦"
 type: "tech"
 topics: ["bigquery","googleanalytics","sql","ec"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
