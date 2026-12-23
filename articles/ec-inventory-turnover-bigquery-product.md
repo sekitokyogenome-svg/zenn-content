@@ -1,18 +1,21 @@
 ---
-title: "ECの在庫回転率をGA4×BigQueryで商品別に可視化して死に筋を特定する"
+title: "売上ゼロのSKUが集計から消える — LEFT JOINとCOALESCE、SAFE_DIVIDEのNULL処理をBigQueryで確認する"
 emoji: "📦"
 type: "tech"
-topics: ["bigquery","googleanalytics","ec","sql","lookerstudio"]
+topics: ["bigquery","googleanalytics","sql","ec"]
 published: false
+publish_queue: true
 ---
 
 ## はじめに
 
-「倉庫に眠り続けている商品がある」「どの商品が売れていて、どの商品が滞留しているのか把握しきれていない」——そのような悩みを持つEC運営者は少なくありません。商品点数が増えるほど、感覚的な管理では限界が生じ、知らぬ間に死に筋商品がキャッシュフローを圧迫していきます。
+在庫回転率をSQLで出すとき、いちばん見つけたいのは「期間中に1個も売れていないSKU」です。ところが、書き方しだいでこのSKUが結果から消えます。消える場所は3つあります。
 
-在庫回転率は、手持ちの在庫が一定期間でどれほど売れたかを示す指標です。回転率が低い商品ほど資金が寝ている状態であり、保管コストや廃棄リスクも高まります。逆に回転率が高すぎると機会損失が発生することもあるため、商品ごとの適正な水準を把握することが重要です。
+1. 売上を起点に `INNER JOIN` すると、売上の行がないSKUは出てこない
+2. 回転日数に変換すると、回転率0での割り算になり `SAFE_DIVIDE` が `NULL` を返す
+3. `CASE` の条件が `NULL` の比較になり、`ELSE`（多くは「健全」）に落ちる
 
-本記事では、GA4のBigQueryエクスポートデータと在庫データを組み合わせて、商品別の在庫回転率を算出・可視化するSQLと、Looker Studioでのダッシュボード構築の流れを解説します。非エンジニアの方でも手順を追えるよう、SQLのポイントについても丁寧に説明しています。
+本記事では、GA4のBigQueryエクスポートと在庫マスタを結合し、この3か所を順に塞いだクエリを組み立てます。
 
 ---
 
@@ -21,7 +24,8 @@ published: false
 在庫回転率は一般的に以下の式で計算されます。
 
 ```text
-在庫回転率 = 売上原価（または売上数量） ÷ 平均在庫数
+在庫回転率 = 売上数量 ÷ 平均在庫数
+（金額で見る場合は 売上原価 ÷ 平均在庫金額）
 ```
 
 たとえば、ある商品の月間販売数が100個で、月初在庫が50個・月末在庫が30個であれば、平均在庫は40個です。この場合の在庫回転率は `100 ÷ 40 = 2.5` となります。つまり、その月のあいだに在庫が2.5回転したことを意味します。
@@ -29,7 +33,7 @@ published: false
 ECの文脈では、GA4の購買イベント（`purchase`）から商品ごとの販売数量を取得し、倉庫管理システム（WMS）やスプレッドシートで管理している在庫数と組み合わせる形が現実的です。BigQueryにGA4データがエクスポートされていれば、SQLで商品ごとの販売数量を集計できます。
 
 :::message
-在庫回転率に正解の数値はなく、業種や商品カテゴリによって目安が異なります。ファッション系では月次10回転以上を目指す場合もあれば、高単価・低回転が前提の商材もあります。まずは自社商品間での相対比較から始めることをお勧めします。
+在庫回転率の目安は業種や商品カテゴリによって異なります。まずは自社商品どうしの相対比較から始めることをお勧めします。
 :::
 
 ---
@@ -124,88 +128,73 @@ LEFT JOIN
   sales AS s
   ON inv.product_id = s.product_id
 ORDER BY
-  inventory_turnover_rate ASC  -- 回転率の低い順（死に筋候補が上位に）
+  inventory_turnover_rate ASC NULLS LAST  -- 回転率の低い順（平均在庫0などの判定不能は末尾）
 ;
 ```
 
-`SAFE_DIVIDE` を使うことで、平均在庫が0の場合にエラーではなく `NULL` を返すようにしています。また、GA4に購買データが存在しない商品（販売実績ゼロ）も在庫マスタ側から全件表示されるよう `LEFT JOIN` を使用しています。
+在庫マスタを左側に置いた `LEFT JOIN` なので、GA4に購入がないSKUも残ります。その行の `total_quantity_sold` は `NULL` になるため、`COALESCE(..., 0)` で0に直してから割っています。平均在庫が0のSKUは、`SAFE_DIVIDE` がエラーの代わりに `NULL` を返します。
+
+これで1つ目の穴が塞がります。
 
 ---
 
-## 流入チャネル別に死に筋を掘り下げる
+## 回転日数に変換すると、売上ゼロのSKUがNULLになる
 
-在庫回転率が低い商品であっても、特定の流入チャネルでは一定数売れている場合があります。たとえば、「メール経由では売れているがSEO流入では全く売れていない」という差が見えると、施策の方向性が変わってきます。
+回転率を日数に直すと読みやすくなりますが、ここで2つ目の穴が開きます。
 
-GA4のBigQueryエクスポートでは、流入元の情報を `collected_traffic_source` から取得できます。
+```text
+在庫回転日数 = 期間の日数 ÷ 在庫回転率
+```
+
+売上ゼロのSKUは回転率が0なので、`SAFE_DIVIDE(30, 0)` は `NULL` です。BigQueryの `ORDER BY ... DESC` は `NULL` を最後に並べるため、「回転日数の長い順」に並べると、いちばん動いていないSKUが末尾に回ります。
+
+3つ目の穴は `CASE` です。`NULL >= 180` の結果は `NULL` で、`CASE WHEN` では成立しない扱いになります。次のように書くと、売上ゼロのSKUが「健全」と判定されます。
 
 ```sql
--- 流入チャネル × 商品別 販売数量の集計
+-- NG: 売上ゼロのSKUが ELSE に落ちる
+CASE WHEN turnover_days >= 180 THEN '滞留' ELSE '健全' END
+```
+
+対処は、販売数量を残しておいて先に判定することです。前のクエリの結果を `turnover` というCTEまたはビューにした場合、次のようになります。
+
+```sql
+-- OK: 販売数量0を先に拾い、NULLがELSEに落ちないようにする
+WITH days AS (
+  SELECT
+    product_id,
+    product_name,
+    total_quantity_sold,
+    avg_stock,
+    SAFE_DIVIDE(30, SAFE_DIVIDE(total_quantity_sold, avg_stock)) AS turnover_days
+  FROM turnover
+  WHERE avg_stock > 0          -- 在庫があるSKUだけを判定する
+)
 SELECT
-  collected_traffic_source.manual_medium   AS medium,
-  collected_traffic_source.manual_source   AS source,
-  item.item_id                             AS product_id,
-  item.item_name                           AS product_name,
-  SUM(item.quantity)                       AS total_quantity_sold
-FROM
-  `your_project.analytics_XXXXXXX.events_*`,
-  UNNEST(items) AS item
-WHERE
-  _TABLE_SUFFIX BETWEEN '20250601' AND '20250630'
-  AND event_name = 'purchase'
-  AND item.quantity > 0
-GROUP BY
-  medium,
-  source,
-  product_id,
-  product_name
-ORDER BY
-  product_id,
-  total_quantity_sold DESC
+  *,
+  CASE
+    WHEN total_quantity_sold = 0 THEN '滞留（期間中の販売なし）'
+    WHEN turnover_days >= 180    THEN '滞留'
+    ELSE '健全'
+  END AS stock_status
+FROM days
+ORDER BY turnover_days DESC NULLS FIRST
 ;
 ```
 
-このデータを在庫回転率の結果と合わせてLooker Studioに取り込むことで、「回転率が低い商品のうち、どのチャネルへの露出が不足しているか」をビジュアルで確認できます。
+`30` は集計期間（6月1日〜30日）の日数、`180` は例として置いたしきい値です。`inventory_turnover_rate` ではなく数量から割り直しているのは、小数第2位で丸めた値を使うと、回転率の低いSKUほど日数の誤差が大きくなるためです。
 
 :::message
-`manual_medium` / `manual_source` はUTMパラメータが付与されたセッションのみ値が入ります。UTMが設定されていない流入は空白になるため、重要チャネルにはUTMを設定することをお勧めします。
+GA4側の `item_id` と在庫マスタ側の `product_id` がそろっていないSKUも、`LEFT JOIN` では販売数量0になります。「販売なし」が不自然に多いときは、まずIDの対応を確認してください。GA4で取れるのは自社サイトの購入だけなので、モールでも売っている場合は受注データ側の数量を使う必要があります。
 :::
-
----
-
-## Looker Studioで在庫回転率ダッシュボードを構築する
-
-BigQueryで算出した在庫回転率のクエリ結果をLooker Studioに接続することで、商品別の可視化ダッシュボードを構築できます。
-
-**接続手順の概要**
-
-1. Looker Studioにログインし、「データソースを追加」からBigQueryコネクタを選択する
-2. プロジェクト・データセットを選択し、作成したビューまたはテーブルを指定する
-3. レポートに「テーブル」チャートを追加する。ディメンションに `product_name`、指標に `inventory_turnover_rate` と `total_quantity_sold` を設定する
-
-ダッシュボードに以下の要素を加えると、経営者やマーチャンダイザーが日々確認しやすい構成になります。
-
-- **棒グラフ**：回転率下位10商品の比較（死に筋の一覧）
-- **散布図**：横軸に在庫数、縦軸に販売数量（バブルの大きさは在庫回転率）
-- **カテゴリフィルター**：商品カテゴリや仕入れ先でドリルダウンできるようにする
-- **日付コントロール**：月次・四半期での比較を可能にする
-
-Looker Studioは複数のデータソースを1つのレポートに統合できます。GA4の行動データ（商品ページの閲覧数やカート追加数）と在庫回転率を並べると、「見られているのに買われていない商品」の特定にも役立ちます。
 
 ---
 
 ## まとめ
 
-本記事では、ECにおける在庫回転率の基本概念から始め、GA4×BigQueryを使った商品別集計SQLを解説しました。在庫マスタとの結合、流入チャネル別の分解、Looker Studioでのダッシュボード構築まで一通り紹介しています。
-
-要点を整理します。
-
-- 在庫回転率は「販売数量 ÷ 平均在庫数」で算出し、低い商品が死に筋候補となる
-- GA4のBigQueryエクスポートでは `UNNEST(items)` で商品情報を展開して集計する
-- 流入元は `collected_traffic_source.manual_medium` / `manual_source` で取得する
-- 在庫マスタをBigQueryに置き、`LEFT JOIN` で結合することで回転率を一括算出できる
-- Looker Studioで可視化することで、経営判断に活用できるダッシュボードを構築できる
-
-次のアクションとしては、まず直近1〜3ヶ月分のデータで回転率を算出し、下位10〜20商品をリストアップすることをお勧めします。そのうえで、在庫処分・値引きプロモーション・仕入れ抑制のどれが適切かを個別に検討していくと、キャッシュフローの改善につながります。
+- 在庫マスタを起点に `LEFT JOIN` し、売上のないSKUを残す
+- 残した行の `NULL` は `COALESCE` で0に直してから割る
+- 回転日数では売上ゼロが `NULL` に戻るので、`CASE` では販売数量0を先に判定する
+- `ORDER BY ... DESC` では `NULLS FIRST` を付け、`NULL` を末尾に隠さない
 
 関連記事: [ECの在庫回転率をGA4×BigQueryで商品別に可視化して死に筋を特定する](https://logical-web.jp/blog/ec-inventory-turnover-ga4-bigquery-deadstock/?utm_source=zenn&utm_medium=article&utm_campaign=related_article)
 
@@ -213,7 +202,6 @@ Looker Studioは複数のデータソースを1つのレポートに統合でき
 
 :::message
 GA4・BigQuery・Looker Studio・AI自動化の構築や設定代行を承っています（中小EC・個人事業主向け／スポット相談1万円〜）。「自社の場合はどうすれば？」のご相談も歓迎です。
-ココナラでの販売実績は156件、評価は4.9をいただいています。
 [ウェブの便利屋（ろじかる）](https://logical-web.jp/?utm_source=zenn&utm_medium=article&utm_campaign=footer_cta)
 :::
 
