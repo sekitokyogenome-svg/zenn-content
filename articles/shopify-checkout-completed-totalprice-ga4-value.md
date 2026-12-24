@@ -3,8 +3,7 @@ title: "Shopify の totalPrice を GA4 の value に渡すと税と送料が乗�
 emoji: "🧾"
 type: "tech"
 topics: ["shopify","googleanalytics","gtm","javascript"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
