@@ -3,8 +3,7 @@ title: "Shopify の checkout_completed を purchase に変換し忘れると完�
 emoji: "🧪"
 type: "tech"
 topics: ["shopify","googleanalytics","bigquery","javascript"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
