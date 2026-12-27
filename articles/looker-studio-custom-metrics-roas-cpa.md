@@ -1,250 +1,140 @@
 ---
-title: "Looker Studioのカスタム指標でROAS・CPAを自動計算する設定"
+title: "計算済みのroas列をAVGすると合計行が2.09から4.93に化ける — SQLiteで再現"
 emoji: "🧮"
 type: "tech"
-topics: ["lookerstudio","advertising","ec"]
+topics: ["lookerstudio","sql","sqlite","bigquery"]
 published: false
-publish_queue: false
+publish_queue: true
 ---
 
 ## はじめに
 
-「広告レポートを毎回手動でExcelに落として、ROAS・CPAを計算している」という作業を続けていないでしょうか。
+日ごと・キャンペーンごとに `SAFE_DIVIDE(revenue, cost) AS roas` まで計算したテーブルを BI ツールにつなぎ、`roas` の集計方法を「平均」にすると、合計行の値が実際のROASとずれます。
 
-Looker Studioの「計算フィールド」機能を使えば、ROAS（広告費用対効果）やCPA（顧客獲得単価）をダッシュボード上で自動計算できます。一度設定すれば、日付フィルタを変えるだけで任意の期間のROAS・CPAが即座に表示されます。
+この記事では、模擬データ90行を SQLite に入れ、集計のしかたで値がどれだけ変わるかを比べます。**データは乱数で作ったもので、実際の広告の成果ではありません。** BigQuery と Data Studio（旧 Looker Studio）の画面では動かしていません。
 
-この記事では、Looker Studioでの計算フィールドの作成方法と、広告指標の設定パターンを実践的に解説します。
+## 結果
 
-## 計算フィールドとは
+3キャンペーン×30日の費用と売上から、ROASを5通りで計算しました。
 
-計算フィールドは、Looker Studio上でデータソースのフィールドを組み合わせて新しい指標やディメンションを作る機能です。SQLを書かずに、関数と演算子で計算式を定義できます。
+| campaign | 費用 | 売上 | `SUM/SUM` | `AVG`（費用0はNULL） | `AVG`（費用0は0） | `SUM(roas)` | 費用で加重 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| generic | 882,840 | 1,494,000 | 1.69 | 1.68 | 1.68 | 50.31 | 1.69 |
+| remarketing | 90,649 | 330,000 | 3.64 | 3.72 | 2.85 | 85.46 | 3.64 |
+| brand | 29,626 | 276,000 | 9.32 | 9.11 | 9.11 | 273.23 | 9.32 |
+| **合計** | **1,003,115** | **2,100,000** | **2.09** | **4.93** | **4.54** | **409.0** | **2.09** |
 
-### 計算フィールドの作成場所
+正しいのは `SUM(revenue) / SUM(cost)` の 2.09 です。
 
-計算フィールドは2つの場所で作成できます。
+### キャンペーン単位では、間違いに気づきにくい
 
-| 作成場所 | スコープ | 用途 |
-|---|---|---|
-| データソースレベル | そのデータソースを使うすべてのレポートで利用可能 | 共通で使う指標（ROAS、CPAなど） |
-| グラフレベル | そのグラフ内のみ | 特定のグラフでだけ使う一時的な計算 |
+`generic` と `brand` の行は、`AVG` でも `SUM/SUM` に近い値です。同じキャンペーンの中では日ごとの費用が似ているので、単純平均でも大きくはずれません。
 
-広告指標のようにレポート全体で使うものは、データソースレベルで作成するのが効率的です。
+ずれが目立つのは、費用の規模が違うものを混ぜた合計行です。費用が全体の約3%しかない `brand` が、約88%を占める `generic` と同じ30行ぶんの重さで数えられます。**キャンペーン別の行だけを検算して「合っている」と判断すると、合計行のずれを見落とします。**
 
-## ROAS（広告費用対効果）の計算フィールド
+### `ELSE 0` は別のずれを足す
 
-### ROASの定義
+`remarketing` は、費用0の日が7日あります。ゼロ除算を避けるために `ELSE 0` と書くと、その日が「ROAS 0の日」として平均に入り、3.72 が 2.85 に下がりました。NULL なら `AVG` の対象から外れます。
+
+CPA（費用 ÷ 注文数）でも値は下がりますが、CPAは低いほど良い指標なので、実際より良く見えるほうにずれます。
+
+| 計算 | 全体のCPA |
+|---|---:|
+| `SUM(cost) / SUM(orders)` | 2,866円 |
+| `AVG`（注文0はNULL） | 2,345円 |
+| `AVG`（注文0は0） | 1,980円 |
+
+このデータには、費用がかかったのに注文が0件の行が7行ありました。`ELSE 0` では、それが「0円で獲得できた行」として混ざり、CPAが良く見えます。NULL にしても正しい値には戻りません。費用の規模が違う行を同じ重さで平均しているのが主な原因で、加えて、注文0件だった7行の費用（計9,864円）も計算から消えます。
+
+## 直し方
+
+### 比率を持たせず、分子と分母を渡す
+
+テーブルには `cost` と `revenue` だけを残し、割り算は表示する側で行います。Data Studio の計算フィールドなら次の式です。
 
 ```text
-ROAS = 売上（収益） ÷ 広告費用
+CASE WHEN SUM(cost) > 0 THEN SUM(revenue) / SUM(cost) END
 ```
 
-ROASが3.0であれば、広告費1円あたり3円の売上があるという意味です。
+[`CASE` は `ELSE` を省くと、どの条件にも合わないときに NULL を返します](https://docs.cloud.google.com/data-studio/case-searched)。
 
-### Looker Studioでの設定手順
+ただし、GA4 や Google 広告に直接つないだデータソースでは、指標が集計済みで届くため、`SUM()` を重ねると [`Re-aggregating metrics is not supported` というエラー](https://docs.cloud.google.com/data-studio/what-does-the-unable-to-aggregate-ratio-metrics-error-mean)になります。上の式は、BigQuery やスプレッドシートの未集計の行を渡す場合のものです。
 
-1. 「リソース」→「追加済みのデータソースの管理」
-2. 対象データソースの「編集」をクリック
-3. 「フィールドを追加」をクリック
-4. 以下の内容を入力
+### 費用で加重すれば戻せるが、条件がある
 
-```text
-フィールド名: ROAS
-計算式: SUM(revenue) / SUM(ad_cost)
-データ型: 数値
-```
+`roas` 列しか使えない場合でも、`cost` があれば `SUM(roas * cost) / SUM(cost)` で復元できます。表の右端がそれで、2.09 に戻りました。
 
-:::message
-ゼロ除算を防ぐために、`CASE WHEN SUM(ad_cost) > 0 THEN SUM(revenue) / SUM(ad_cost) ELSE 0 END` とするのが安全です。もしくはBigQueryのビュー側で`SAFE_DIVIDE`を使う方法もあります。
-:::
+これは、費用0の行の売上も0だったからです。広告を止めた翌日に売れた注文があると、その行は `roas` が NULL なので売上ごと消え、`SUM/SUM` より低くなります。元の `revenue` が残っているなら、そちらを使うほうが安全です。
 
-### BigQueryでROASを事前計算する方法
+## テーブル側で見張る
 
-データソースがBigQueryの場合、SQL側で計算しておくこともできます。
+比率の列を平均していないかは、合計の検算で見つけられます。BIの画面の合計行と、次の値を見比べます（BigQuery 用・未実行）。
 
 ```sql
 SELECT
-  date,
-  campaign_name,
-  SUM(revenue) AS revenue,
-  SUM(ad_cost) AS ad_cost,
-  SAFE_DIVIDE(SUM(revenue), SUM(ad_cost)) AS roas
-FROM
-  `project.dataset.campaign_performance`
-GROUP BY
-  date, campaign_name
+  SAFE_DIVIDE(SUM(revenue), SUM(cost)) AS roas_expected,
+  AVG(SAFE_DIVIDE(revenue, cost)) AS roas_if_averaged
+FROM `project.dataset.ads_daily`
+WHERE date BETWEEN '2026-11-01' AND '2026-11-30';
 ```
 
-SQL側で計算する利点は、`SAFE_DIVIDE`によるゼロ除算対策が組み込める点と、集計ロジックをSQLに一元管理できる点です。
+画面の値が `roas_if_averaged` と一致したら、集計方法が「平均」になっています。`ELSE 0` で作った列の場合は、`AVG(IFNULL(SAFE_DIVIDE(revenue, cost), 0))` とも比べます。両者が近い期間では見分けがつかないので、費用の規模が違うキャンペーンを含めて比べてください。
 
-## CPA（顧客獲得単価）の計算フィールド
+:::details 再現に使ったコード（Python 3.13、標準ライブラリのみ）
+```python
+import random
+import sqlite3
 
-### CPAの定義
+random.seed(20261227)
 
-```text
-CPA = 広告費用 ÷ コンバージョン数
+# (キャンペーン, 1日の平均費用, 真のROAS, 配信がある日の割合)
+CAMPAIGNS = [
+    ("brand", 1_000, 9.0, 1.0),
+    ("generic", 30_000, 1.8, 1.0),
+    ("remarketing", 4_000, 4.0, 0.7),
+]
+AOV = 6_000  # 1注文あたりの平均金額
+
+rows = []
+for day in range(1, 31):
+    for name, avg_cost, roas, active in CAMPAIGNS:
+        cost = round(avg_cost * random.uniform(0.7, 1.3)) if random.random() < active else 0
+        # 期待注文数 = 費用 × ROAS ÷ 単価。200回の試行で注文数をばらつかせる
+        p = cost * roas / AOV / 200
+        orders = sum(random.random() < p for _ in range(200))
+        rows.append((f"2026-11-{day:02d}", name, cost, orders, orders * AOV))
+
+con = sqlite3.connect(":memory:")
+con.execute("CREATE TABLE ads(date TEXT, campaign TEXT, cost INT, orders INT, revenue INT)")
+con.executemany("INSERT INTO ads VALUES (?,?,?,?,?)", rows)
+
+METRICS = """
+  SUM(cost), SUM(revenue),
+  ROUND(1.0 * SUM(revenue) / NULLIF(SUM(cost), 0), 2),
+  ROUND(AVG(1.0 * revenue / NULLIF(cost, 0)), 2),
+  ROUND(AVG(CASE WHEN cost > 0 THEN 1.0 * revenue / cost ELSE 0 END), 2),
+  ROUND(SUM(1.0 * revenue / NULLIF(cost, 0)), 2),
+  ROUND(SUM(1.0 * revenue / NULLIF(cost, 0) * cost) / SUM(cost), 2)
+"""
+print("campaign | cost | revenue | SUM/SUM | AVG(NULL) | AVG(ELSE 0) | SUM(roas) | 費用で加重")
+for r in con.execute(f"SELECT campaign, {METRICS} FROM ads GROUP BY campaign ORDER BY SUM(cost) DESC"):
+    print(*r, sep=" | ")
+print(*con.execute(f"SELECT '合計', {METRICS} FROM ads").fetchone(), sep=" | ")
+
+n, zero_orders, zero_cost = con.execute(
+    "SELECT COUNT(*), SUM(cost > 0 AND orders = 0), SUM(cost = 0) FROM ads").fetchone()
+print(f"rows={n} 費用あり注文0={zero_orders} 費用0={zero_cost}")
+
+print("CPA: SUM/SUM | AVG(NULL) | AVG(ELSE 0)")
+print(*con.execute("""SELECT ROUND(1.0*SUM(cost)/SUM(orders)),
+  ROUND(AVG(1.0*cost/NULLIF(orders,0))),
+  ROUND(AVG(CASE WHEN orders>0 THEN 1.0*cost/orders ELSE 0 END)) FROM ads""").fetchone(), sep=" | ")
 ```
-
-CPAが5,000円であれば、1件のコンバージョンを獲得するのに5,000円の広告費がかかっているという意味です。
-
-### Looker Studioでの設定
-
-```text
-フィールド名: CPA
-計算式: CASE WHEN SUM(conversions) > 0 THEN SUM(ad_cost) / SUM(conversions) ELSE 0 END
-データ型: 通貨（JPY）
-```
-
-## その他の広告指標の計算フィールド
-
-### CTR（クリック率）
-
-```text
-フィールド名: CTR
-計算式: SUM(clicks) / SUM(impressions)
-データ型: パーセント
-```
-
-### CVR（コンバージョン率）
-
-```text
-フィールド名: CVR
-計算式: SUM(conversions) / SUM(clicks)
-データ型: パーセント
-```
-
-### CPC（クリック単価）
-
-```text
-フィールド名: CPC
-計算式: SUM(ad_cost) / SUM(clicks)
-データ型: 通貨（JPY）
-```
-
-### CPM（インプレッション単価）
-
-```text
-フィールド名: CPM
-計算式: (SUM(ad_cost) / SUM(impressions)) * 1000
-データ型: 通貨（JPY）
-```
-
-## 条件付き書式でアラートを設定する
-
-計算フィールドを作成したら、条件付き書式を使って基準値を下回った（上回った）場合に色でアラートを表示できます。
-
-### スコアカードの条件付き書式
-
-1. ROASのスコアカードを選択
-2. 「スタイル」タブを開く
-3. 「条件付き書式」→「追加」をクリック
-4. ルールを設定
-
-```text
-ルール1: 値 >= 3.0 → 背景色: 緑
-ルール2: 値 >= 1.0 かつ < 3.0 → 背景色: 黄
-ルール3: 値 < 1.0 → 背景色: 赤
-```
-
-ROASが1.0を下回ると赤字（広告費>売上）なので、赤で表示すると経営者が即座に気づけます。
-
-### テーブルの条件付き書式
-
-テーブル形式でキャンペーン別のROAS・CPAを表示する場合も、同様の条件付き書式が使えます。
-
-1. テーブルのグラフを選択
-2. 「スタイル」→ 指標の列で「条件付き書式」を開く
-3. ヒートマップ形式またはルールベースで設定
-
-## ダッシュボード構成例: 広告パフォーマンスレポート
-
-以下の構成で広告パフォーマンスのダッシュボードを作ると、経営判断に直結する情報が一画面にまとまります。
-
-### 上段: KPIスコアカード
-
-| ROAS | CPA | 広告費 | 売上 | CVR |
-|---|---|---|---|---|
-| 条件付き書式で色分け | 目標値との比較 | 期間合計 | 期間合計 | 期間平均 |
-
-### 中段: 時系列トレンド
-
-- X軸: 日付
-- 左Y軸: 広告費用（棒グラフ）、売上（棒グラフ）
-- 右Y軸: ROAS（折れ線グラフ）
-
-### 下段: キャンペーン別テーブル
-
-| キャンペーン名 | 費用 | 売上 | ROAS | CPA | CTR | CVR |
-|---|---|---|---|---|---|---|
-| キャンペーンA | ¥100,000 | ¥350,000 | 3.5 | ¥2,500 | 2.1% | 3.5% |
-| キャンペーンB | ¥80,000 | ¥120,000 | 1.5 | ¥8,000 | 1.2% | 1.0% |
-
-ROASの列にはヒートマップ形式の条件付き書式を設定し、パフォーマンスの良し悪しを視覚化します。
-
-## BigQueryで統合広告テーブルを作るSQL
-
-Google広告とMeta広告など、複数の広告プラットフォームのデータを1つのテーブルにまとめると、横断的な分析が可能になります。
-
-```sql
-CREATE OR REPLACE VIEW `project.dataset.unified_ads_performance` AS
-
--- Google Ads
-SELECT
-  segments_date AS date,
-  'Google Ads' AS platform,
-  campaign_name,
-  SUM(metrics_cost_micros / 1000000) AS ad_cost,
-  SUM(metrics_clicks) AS clicks,
-  SUM(metrics_impressions) AS impressions,
-  SUM(metrics_conversions) AS conversions,
-  SUM(metrics_conversions_value) AS conversion_value
-FROM
-  `project.dataset.p_CampaignStats_XXXXXXX`
-GROUP BY date, campaign_name
-
-UNION ALL
-
--- Meta Ads（別途BigQueryに連携済みの想定）
-SELECT
-  date,
-  'Meta Ads' AS platform,
-  campaign_name,
-  SUM(spend) AS ad_cost,
-  SUM(clicks) AS clicks,
-  SUM(impressions) AS impressions,
-  SUM(purchases) AS conversions,
-  SUM(purchase_value) AS conversion_value
-FROM
-  `project.dataset.meta_ads_daily`
-GROUP BY date, campaign_name
-```
-
-このビューをLooker Studioに接続し、`platform` ディメンションでフィルタすれば、プラットフォーム別・横断の両方の分析ができます。
-
-## よくある問題と対処法
-
-### 計算フィールドで「集計できません」エラーが出る
-
-計算式の中で集計関数（SUM、COUNTなど）を使っていない場合に発生します。計算フィールドでは、指標同士の演算には明示的にSUMやCOUNTを使ってください。
-
-### フィルタ適用時にROASがおかしな値になる
-
-フィルタで期間を絞ったときに、ROASが異常に高い値や低い値になる場合は、分母（広告費）がゼロに近い期間が含まれている可能性があります。ゼロ除算対策のCASE文を入れてください。
-
-### 通貨の表示形式がずれる
-
-計算フィールドのデータ型を「通貨（JPY）」に設定しているか確認してください。また、グラフの「スタイル」タブで桁区切りや小数点以下の表示を調整できます。
-
-## まとめ
-
-Looker Studioの計算フィールドを活用すれば、ROAS・CPA・CTR・CVRといった広告指標を自動で計算・表示できます。
-
-- **計算フィールド**: データソースレベルで作成し、レポート全体で再利用
-- **条件付き書式**: 基準値を下回ったら赤表示で即座に気づける
-- **BigQueryとの連携**: 複数プラットフォームのデータを統合し、横断分析を実現
-
-手動レポート作成の工数を削減しつつ、リアルタイムで広告パフォーマンスを監視できる環境を構築してみてください。
-
-:::message
-「Looker Studioのダッシュボード構築を依頼したい」という方は、お気軽にご相談ください。
-[Looker Studioダッシュボード作成サービス](https://coconala.com/services/419062)
 :::
+
+## 確かめていないこと
+
+- Data Studio の画面で、集計方法を変えたときの合計行の表示
+- 実際の広告データでのずれの大きさ（上の数字は、費用の差をどう置いたかで変わります）
+
+赤字になるROASの線を粗利率から決める方法は、自サイトの[ROAS・CPAを自動計算する設定](https://logical-web.jp/blog/looker-studio-custom-metrics-roas-cpa/)にまとめています。
