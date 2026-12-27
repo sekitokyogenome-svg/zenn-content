@@ -3,8 +3,7 @@ title: "計算済みのroas列をAVGすると合計行が2.09から4.93に化け
 emoji: "🧮"
 type: "tech"
 topics: ["lookerstudio","sql","sqlite","bigquery"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
