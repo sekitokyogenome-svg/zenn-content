@@ -3,8 +3,7 @@ title: "モール注文明細のSellerSKU・ItemId・SubCodeを1つの商品ID�
 emoji: "🏷️"
 type: "tech"
 topics: ["sql", "sqlite", "ecommerce", "shopify", "dataengineering"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
