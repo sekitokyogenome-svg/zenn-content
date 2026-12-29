@@ -3,8 +3,7 @@ title: "LEFT JOINのNULLで、来ていない顧客のスコアが0点になる 
 emoji: "🕳️"
 type: "tech"
 topics: ["bigquery","sql","sqlite","googleanalytics"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
