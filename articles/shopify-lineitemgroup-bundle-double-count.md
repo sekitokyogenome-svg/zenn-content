@@ -3,8 +3,7 @@ title: "Shopify の lineItemGroup でバンドル販売数を数える — 構�
 emoji: "🧺"
 type: "tech"
 topics: ["shopify", "graphql", "sql", "sqlite", "ecommerce"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
