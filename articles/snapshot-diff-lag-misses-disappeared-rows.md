@@ -3,8 +3,7 @@ title: "日次スナップショットの差分をLAGで取ると、消えた行
 emoji: "📸"
 type: "tech"
 topics: ["sql", "sqlite", "bigquery", "shopify"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
