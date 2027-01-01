@@ -3,8 +3,7 @@ title: "前年同曜日比を364日前のJOINで出すと、祝日と元日が�
 emoji: "🗓️"
 type: "tech"
 topics: ["sql", "sqlite", "bigquery", "shopify"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
