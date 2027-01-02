@@ -3,8 +3,7 @@ title: "SUM(a - b) と SUM(a) - SUM(b) が一致しない — NULL の行が集�
 emoji: "🕳️"
 type: "tech"
 topics: ["sql", "sqlite", "bigquery"]
-published: false
-publish_queue: true
+published: true
 ---
 
 ## はじめに
